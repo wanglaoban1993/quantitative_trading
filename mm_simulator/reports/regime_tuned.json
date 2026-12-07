@@ -1,0 +1,34 @@
+{
+ "10": {
+  "width": 0.12,
+  "theta_cumulative": 2,
+  "theta_forgetting": 2,
+  "half_life": 80,
+  "theta_oracle": 1,
+  "theta_oracle_lagged": 1
+ },
+ "20": {
+  "width": 0.16,
+  "theta_cumulative": 2,
+  "theta_forgetting": 2,
+  "half_life": 80,
+  "theta_oracle": 1,
+  "theta_oracle_lagged": 1
+ },
+ "40": {
+  "width": 0.16,
+  "theta_cumulative": 2,
+  "theta_forgetting": 3,
+  "half_life": 40,
+  "theta_oracle": 1,
+  "theta_oracle_lagged": 1
+ },
+ "80": {
+  "width": 0.2,
+  "theta_cumulative": 2,
+  "theta_forgetting": 2,
+  "half_life": 40,
+  "theta_oracle": 1,
+  "theta_oracle_lagged": 1
+ }
+}

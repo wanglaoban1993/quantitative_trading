@@ -1,0 +1,7 @@
+strategy,queue_model,placebo_gross_mean,placebo_gross_sd
+always quote,touch (optimistic),-355.0694033338535,394.6883809284853
+always quote,prorata,-3303.446845883182,331.975854846416
+always quote,pessimistic,-2930.4202533329894,219.54106483395412
+cancel on signal,touch (optimistic),4303.4014816666895,167.82939262139962
+cancel on signal,prorata,1766.6032333005985,18.24555892774111
+cancel on signal,pessimistic,1653.7805000000133,67.4120624359184

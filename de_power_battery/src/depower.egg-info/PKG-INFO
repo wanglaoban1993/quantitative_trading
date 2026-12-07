@@ -1,0 +1,15 @@
+Metadata-Version: 2.4
+Name: depower
+Version: 0.1.0
+Summary: German power market data pipeline, price/solar analysis and battery dispatch backtest
+Requires-Python: >=3.11
+Requires-Dist: pandas>=2.2
+Requires-Dist: numpy>=1.26
+Requires-Dist: scipy>=1.11
+Requires-Dist: duckdb>=1.0
+Requires-Dist: requests>=2.31
+Requires-Dist: matplotlib>=3.8
+Requires-Dist: pyarrow>=15
+Requires-Dist: entsoe-py>=0.6
+Provides-Extra: dev
+Requires-Dist: pytest>=8; extra == "dev"

@@ -1,0 +1,27 @@
+{
+ "symbol": "ETHUSDT",
+ "window": [
+  "2024-03-26",
+  "2024-03-30"
+ ],
+ "sim_params": {
+  "s0": 3557.776044689815,
+  "sigma": 0.3217574071032369,
+  "T": 300.0,
+  "dt": 0.2,
+  "gamma": 0.002223727494536065,
+  "k": 8.960517377895352,
+  "A": 0.8954205870429901
+ },
+ "informed": {
+  "pi": 1.0,
+  "rho": 1.0,
+  "horizon_steps": 13
+ },
+ "choices_not_estimates": [
+  "gamma",
+  "T",
+  "dt",
+  "pi (not identified apart from horizon)"
+ ]
+}

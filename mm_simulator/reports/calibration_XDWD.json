@@ -1,0 +1,27 @@
+{
+ "symbol": "XDWD.XETRA",
+ "window": [
+  "2025-12-07",
+  "2026-12-07"
+ ],
+ "sim_params": {
+  "s0": 100.0,
+  "sigma": 0.6157943947953899,
+  "T": 1.0,
+  "dt": 0.005,
+  "gamma": 0.03537918018199856,
+  "k": 46.180161533035836,
+  "A": 140.0
+ },
+ "choices_not_estimates": [
+  "gamma",
+  "k",
+  "A",
+  "spread"
+ ],
+ "spread_source": "assumed by the user (--spread-bps), not measured",
+ "spread_bps_assumed": 5.0,
+ "target_spread_price": 0.05,
+ "gamma_choice": 0.03537918018199856,
+ "k_matched": 46.180161533035836
+}
