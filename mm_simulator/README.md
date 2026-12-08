@@ -2,7 +2,11 @@
 
 A small, tested simulator of one market maker quoting a bid and an ask around a mid price. It compares the inventory-aware quotes of Avellaneda & Stoikov (2008), *High-frequency trading in a limit order book*, with a fixed symmetric spread of the same average width.
 
-This is the foundation for a larger project (see Roadmap). It is deliberately a stylised model, not a claim about real-market profitability.
+The repository has two parts: a stylised simulator (Avellaneda–Stoikov plus informed order flow, markout-based widening and regime switching, calibrated to EODHD bars and Binance data) and, since the last step, a Level-1 queue-aware replay backtest on recorded Binance ETHUSDT quotes and trades. Neither is a claim about real-market profitability; on the tested days the backtest loses money before fees (see the backtest section).
+
+![architecture](docs/architecture.png)
+
+A one-page summary for readers in a hurry is in [docs/one_page_summary.md](docs/one_page_summary.md); the diagram is drawn by `docs/make_architecture.py`.
 
 ## Quick start
 
@@ -258,7 +262,10 @@ src/mmsim/
   binance.py   data.binance.vision download (checksum-verified), streaming bookTicker/aggTrades processing
   microcal.py  touch intensity fit + bootstrap, markouts, net PnL by quote distance, hourly toxicity
   microstudy.py  calibrated SimParams from JSON; sign check; adaptive study with relative grids
-  cli.py       run | sweep | adaptive | regime | calibrate | binance | micro-study -> reports/
+  backtest.py  L1 replay engine (numba): queue models 0/1/2, latency, inventory limit, signal cancel,
+               post-hoc fees, fill markouts, placebo; build_events merges quotes and trades
+  cli.py       run | sweep | adaptive | regime | calibrate | binance | micro-study | backtest -> reports/
+docs/          architecture.png (+ make_architecture.py), one_page_summary.md
 tests/         formulas against hand-computed values, accounting parity, inventory limit,
                no-fill case, AS vs. symmetric inventory control; informed flow: markout
                sign, ρ=0.5 gives no adverse selection, volume invariance, CE formula;
@@ -271,17 +278,19 @@ tests/         formulas against hand-computed values, accounting parity, invento
                missing-bar handling, k solver round trip, key never in errors or cache;
                microcal: fit recovers known A and k, bootstrap covers the truth, markouts have no
                look-ahead, informed strength recovered, hourly toxicity filters by distance, URL validation;
-               microstudy: parameter loading, sign flip of the profit under measured toxicity
+               microstudy: parameter loading, sign flip of the profit under measured toxicity;
+               backtest: event ordering, queue and latency behaviour, inventory limit, signal cancel,
+               fee accounting, markouts without look-ahead, placebo (the `backtest` CLI command itself is untested)
 ```
 
 ## What this model leaves out (on purpose, for now)
 
-- No order book, queue position, or tick size.
+- The simulator has no order book, queue position, or tick size (the replay backtest has top-of-book queue bounds, see its section).
 - Informed flow is simple: a fixed share with a fixed-horizon signal, stationary through the day, no toxic-flow bursts around news. Regime switching is a two-state chain with one parameter set; slow drift of the average toxicity is untested.
 - The widening is symmetric: the maker learns *how much* flow is informed, never *which side* the next informed trade is on.
-- No fees, rebates, or latency.
+- The simulator has no fees, rebates, or latency (the backtest has latency and post-hoc fees).
 - With EODHD bars `A` is assumed and `k`, `γ` are matched to an assumed spread. With Binance data `A`, `k`, σ are measured (ETH, five days of early 2024), `γ` is still a choice.
-- No queue position (real fills are rarer and, deep in the book, more toxic), no fees or rebates, no cancellation on signals. These are what a real maker earns from, and the data show a passive quote loses without them.
+- The backtest knows queue position only as bounds (L1 has no order IDs), has no depth beyond the touch, no market impact and no real fee schedule. Rebates are what a real maker earns from, and the backtest shows the passive touch quote loses about 0.8–1 bp per unit notional without one.
 - Volatility is constant within a day; real equity ETFs show US-news spikes (see calibration).
 - Informed flow does not depend on the quote distance and has a fixed foresight horizon; the measured markout curve is front-loaded and distance-dependent.
 
@@ -289,7 +298,8 @@ tests/         formulas against hand-computed values, accounting parity, invento
 
 1. Several seeds and confidence intervals on both studies; a sweep over the informed horizon.
 2. ~~Informed flow~~, ~~markout-based widening~~ and ~~regime switching~~ done (see above). Open on this thread: a slowly drifting average toxicity (where the adaptive maker might beat a fixed widening), and a faster signal such as order-flow imbalance.
-3. Queue position: needs depth, not just top of book (Binance `bookDepth` is percent-depth snapshots; full L2 is not in the public files used here). Limit-order-book replay would show how much of the touch intensity a resting order really gets.
-4. ~~Calibrate `A`, `k` and the informed move from trade and quote data~~ done for ETHUSDT (early 2024). Open: more symbols and periods; toxicity that depends on quote distance; a maker that cancels on a sweep or on order-flow imbalance, which is where real makers earn.
+3. Queue position: partly done as bounds in the L1 backtest. A tighter estimate needs depth, not just top of book (Binance `bookDepth` is percent-depth snapshots; full L2 is not in the public files used here). An L2 replay would narrow the gap between the optimistic and pessimistic queue models (about a factor 2 in break-even fee).
+4. ~~Calibrate `A`, `k` and the informed move from trade and quote data~~ done for ETHUSDT (early 2024). Open: more symbols and periods; toxicity that depends on quote distance; a maker that cancels on a sweep or on order-flow imbalance (done in the backtest as a simple threshold rule; it cut volume, not loss per notional, so a better signal is still open).
 5. ETF quoting around an NAV/index signal, closer to the EIX use case.
 6. Rewrite the matching or quoting core in Rust or C++ and compare against the Python version.
+7. Backtest follow-ups: more days and symbols, a walk-forward over a rolling window rather than one 3/2 split, a test for the `backtest` CLI, and an L2 queue model.
