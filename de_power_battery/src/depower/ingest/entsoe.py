@@ -31,7 +31,7 @@ def fetch_day_ahead_prices(start: str, end: str) -> pd.DataFrame:
     df["ts_utc"] = pd.to_datetime(df["ts_utc"], utc=True)
     df["resolution_min"] = int(df["ts_utc"].diff().dropna().mode().iloc[0].total_seconds() // 60)
     df["zone"], df["source"] = ZONE, SOURCE
-    return df[["ts_utc", "zone", "resolution_min", "price_eur_mwh", "source"]]
+    return _trim(df[["ts_utc", "zone", "resolution_min", "price_eur_mwh", "source"]], end)
 
 
 def fetch_wind_solar(start: str, end: str) -> pd.DataFrame:
@@ -54,7 +54,13 @@ def fetch_wind_solar(start: str, end: str) -> pd.DataFrame:
         if psr:
             rows.append(_tidy(act[col], psr, "actual"))
 
-    return pd.concat(rows, ignore_index=True)
+    return _trim(pd.concat(rows, ignore_index=True), end)
+
+
+def _trim(df: pd.DataFrame, end: str) -> pd.DataFrame:
+    """Drop points at or after local midnight following `end` (the API range is padded by one day)."""
+    stop = (_ts(end) + pd.Timedelta(days=1)).tz_convert("UTC")
+    return df[df["ts_utc"] < stop].reset_index(drop=True)
 
 
 def _tidy(series: pd.Series, psr: str, kind: str) -> pd.DataFrame:

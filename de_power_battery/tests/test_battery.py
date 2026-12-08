@@ -41,3 +41,19 @@ def test_negative_prices_pay_to_charge():
     bat = Battery(power_mw=10, energy_mwh=10, round_trip_eff=1.0, soc_init=0.0)
     p = np.array([-20.0] * 6 + [50.0] * 6)
     assert optimize_day(p, 1.0, bat)["revenue_eur"] == pytest.approx(10 * 20 + 10 * 50, rel=1e-6)
+
+
+def test_summarise_groups_by_year_and_annualises():
+    import pandas as pd
+    from datetime import date
+    from depower.battery.backtest import summarise
+
+    bat = Battery(power_mw=10)
+    idx = [date(2024, 1, 1), date(2024, 1, 2), date(2025, 1, 1)]
+    bt = pd.DataFrame({"perfect_eur": [100.0, 300.0, 50.0], "naive7_eur": [80.0, float("nan"), 25.0]}, index=idx)
+    s = summarise(bt, bat, "YS")
+    assert list(s["days"]) == [2, 1]
+    assert s["perfect_eur_mw_yr"].iloc[0] == pytest.approx(200 * 365 / 10)
+    # naive share ignores the day where naive was infeasible: 80 / 100, not 80 / 400
+    assert s["naive_share"].iloc[0] == pytest.approx(0.8)
+    assert list(s["naive_days_used"]) == [1, 1]

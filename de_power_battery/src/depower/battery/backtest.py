@@ -33,7 +33,8 @@ def run_backtest(prices: pd.DataFrame, bat: Battery) -> pd.DataFrame:
     rows = []
     for day, (p, dt) in days.items():
         perfect = optimize_day(p, dt, bat)
-        row = {"day": day, "perfect_eur": perfect["revenue_eur"], "naive7_eur": float("nan")}
+        row = {"day": day, "perfect_eur": perfect["revenue_eur"], "naive7_eur": float("nan"),
+               "perfect_mwh": float(perfect["discharge_mw"].sum() * dt)}  # discharged energy = throughput
         prev = day - timedelta(days=7)
         if prev in days:
             pp, pdt = days[prev]
@@ -48,3 +49,33 @@ def run_backtest(prices: pd.DataFrame, bat: Battery) -> pd.DataFrame:
 def annualise(bt: pd.DataFrame, bat: Battery) -> pd.Series:
     """EUR per MW of power per year, from the mean daily revenue."""
     return bt[["perfect_eur", "naive7_eur"]].mean() * 365 / bat.power_mw
+
+
+def summarise(bt: pd.DataFrame, bat: Battery, freq: str = "YS", daily_price: pd.Series | None = None) -> pd.DataFrame:
+    """Aggregate the daily backtest by period (freq 'YS' = year, 'MS' = month).
+
+    Revenue is annualised from the mean daily revenue of each period (EUR per MW of power per year),
+    so partial periods are comparable. 'naive_share' only uses days where the naive strategy was
+    feasible, so it is not distorted by skipped days.
+    """
+    df = bt.copy()
+    df.index = pd.to_datetime(df.index)
+    if daily_price is not None:
+        dp = daily_price.copy()
+        dp.index = pd.to_datetime(dp.index)
+        df["mean_price"] = dp
+    rows = []
+    for period, g in df.groupby(pd.Grouper(freq=freq)):
+        if g.empty:
+            continue
+        ok = g["naive7_eur"].notna()
+        rows.append({
+            "period": period,
+            "days": len(g),
+            "mean_price": g["mean_price"].mean() if "mean_price" in g else float("nan"),
+            "perfect_eur_mw_yr": g["perfect_eur"].mean() * 365 / bat.power_mw,
+            "naive7_eur_mw_yr": g["naive7_eur"].mean() * 365 / bat.power_mw,
+            "naive_share": g.loc[ok, "naive7_eur"].sum() / g.loc[ok, "perfect_eur"].sum() if ok.any() else float("nan"),
+            "naive_days_used": int(ok.sum()),
+        })
+    return pd.DataFrame(rows).set_index("period")

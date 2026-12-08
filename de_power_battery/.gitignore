@@ -7,3 +7,7 @@ data/*.duckdb.wal
 data/raw/
 .pytest_cache/
 .ipynb_checkpoints/
+*.egg-info/
+build/
+dist/
+private/

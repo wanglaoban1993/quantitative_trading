@@ -15,7 +15,20 @@ ZONE = "DE-LU"  # German-Luxembourg bidding zone
 DA_15MIN_START = "2025-09-30 22:00"  # 2025-10-01 00:00 Europe/Berlin in UTC
 
 
+def _load_dotenv(path: Path = ROOT / ".env") -> None:
+    """Minimal .env reader (no extra dependency). Real environment variables win."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip("\"'"))
+
+
 def entsoe_token() -> str:
+    _load_dotenv()
     token = os.environ.get("ENTSOE_API_TOKEN", "")
     if not token:
         raise RuntimeError("ENTSOE_API_TOKEN not set (see .env.example)")

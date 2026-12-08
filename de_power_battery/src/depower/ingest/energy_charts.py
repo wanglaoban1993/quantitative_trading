@@ -35,14 +35,37 @@ def _month_chunks(start: str, end: str):
         cur = nxt + pd.Timedelta(days=1)
 
 
+_MIN_INTERVAL_S = 1.0  # stay well under the API's rate limit
+_last_call = 0.0
+
+
 def _get(path: str, **params) -> dict:
-    for attempt in range(3):
-        r = requests.get(f"{BASE}{path}", params=params, timeout=60)
+    """GET with a minimum gap between calls and backoff on 429 / transient errors."""
+    global _last_call
+    last_err = "no attempt made"
+    for attempt in range(7):
+        wait = _MIN_INTERVAL_S - (time.monotonic() - _last_call)
+        if wait > 0:
+            time.sleep(wait)
+        _last_call = time.monotonic()
+        try:
+            r = requests.get(f"{BASE}{path}", params=params, timeout=60)
+        except requests.RequestException as exc:
+            last_err = str(exc)
+            time.sleep(5 * (attempt + 1))
+            continue
         if r.status_code == 200:
             return r.json()
-        time.sleep(2 * (attempt + 1))
-    r.raise_for_status()
-    return {}
+        last_err = f"HTTP {r.status_code}"
+        if r.status_code == 429:
+            retry_after = r.headers.get("Retry-After", "")
+            delay = float(retry_after) if retry_after.isdigit() else 15 * 2**attempt
+            time.sleep(min(delay, 300))
+        elif r.status_code >= 500:
+            time.sleep(5 * (attempt + 1))
+        else:
+            r.raise_for_status()
+    raise RuntimeError(f"Energy-Charts request failed after retries ({last_err}): {path} {params}")
 
 
 def _resolution_min(ts: pd.Series) -> int:
