@@ -2,7 +2,7 @@
 
 A small, tested simulator of one market maker quoting a bid and an ask around a mid price. It compares the inventory-aware quotes of Avellaneda & Stoikov (2008), *High-frequency trading in a limit order book*, with a fixed symmetric spread of the same average width.
 
-The repository has two parts: a stylised simulator (Avellaneda–Stoikov plus informed order flow, markout-based widening and regime switching, calibrated to EODHD bars and Binance data) and, since the last step, a Level-1 queue-aware replay backtest on recorded Binance ETHUSDT quotes and trades. Neither is a claim about real-market profitability; on the tested days the backtest loses money before fees (see the backtest section).
+The repository has two parts: a stylised simulator (Avellaneda–Stoikov plus informed order flow, markout-based widening and regime switching, calibrated to EODHD bars and Binance data) a Level-1 queue-aware replay backtest on recorded Binance ETHUSDT quotes and trades, and a LightGBM cancel signal tested inside that backtest. Neither is a claim about real-market profitability: on the tested days every passive quoting variant loses money before fees, and the learned signal adds only a small edge (see the backtest and LightGBM sections).
 
 ![architecture](docs/architecture.png)
 
@@ -19,6 +19,7 @@ make adaptive # markout-based maker vs. oracles -> reports/adaptive_*.csv/json, 
 make regime   # switching informed share -> reports/regime_*.csv/json, figures
 make calibrate  # price scale + spread proxies from EODHD bars (needs an EODHD key)
 make binance    # A, k, adverse selection from Binance quotes + trades (public data, no key)
+make ml-features  # features/labels for the ML cancel signal; then ml-train, ml-backtest (needs lightgbm)
 make backtest   # L1 replay backtest, walk-forward, queue bounds + placebo (needs make binance first)
 make micro-study  # the informed-flow studies at the Binance-calibrated scale
 ```
@@ -246,6 +247,91 @@ Full grid (queue model × latency 25/50/100/200 ms × train/test) is in `reports
 4. **Placebo.** Re-anchoring shifted trades to the local mid (so fills carry no information about the next move) gives −0.4k…−3.3k for always-quote and +1.7k…+4.3k for cancel-on-signal, versus −30k…−33k and −1k…−3.6k on the real data. So the real losses are ~10× larger than the engine's own latency/stale-quote artefact for always-quote; for the signal strategy the real result is ~5k below its placebo, i.e. the adverse selection it still suffers is of that size. The placebo is a sanity bound, not a clean counterfactual.
 5. **Sample caveats.** Five consecutive days in one week, one symbol, one regime. Test is two days; the day-level results differ by up to a factor 2 (see `worst_day`). Nothing here is evidence of a tradeable strategy, and no claim about live profitability should be drawn from it.
 
+A learned cancel signal is tested in the next section; it does not change these conclusions.
+
+## LightGBM cancel signal (`make ml-features`, `make ml-train`, `make ml-backtest`)
+
+**Status: trained and evaluated once on the five days (train 03-26..28, test 03-29..30). Results below; they are a first pass on two test days, not a settled finding.**
+
+Why: the threshold rule in the replay backtest only reduced volume; it did not improve the edge per notional. A learned short-horizon signal is the natural next test, and it has a clear failure mode to check (a score that predicts well but does not survive 50 ms latency).
+
+**Data and labels** (`features.py`). A 100 ms grid over the day. The features of bin *g* use only events before the bin starts (a test checks that changing later events leaves earlier rows untouched): spread in ticks, best-level imbalance, log size, microprice minus mid, past mid change over 0.1/1/10/60 s, realised volatility over 10/60 s, signed taker flow and volume over 1/10 s, trade and quote-update counts, change of imbalance over 1 s. The label is the sign of the mid change over the next second: down, unchanged or up. About half to three quarters of 1-second windows are unchanged on this data (47% on 03-26, 74% on 03-30), so that is its own class. Single-feature direction AUCs *among windows where the mid moved* are 0.77 to 0.87 for imbalance and 0.60 to 0.64 for signed flow; this conditions on a future outcome, so it is not a tradability number.
+
+**Model and protocol** (`mlsignal.py`). 3-class LightGBM (fixed, conservative hyperparameters, 200 trees, every 5th bin), score `s = P(up) − P(down)`. Train days get out-of-fold scores (the model that scores a day never saw it); test days are scored by a model trained on earlier days only. The cancel threshold on `|s|` is chosen on the train days by break-even fee per notional, subject to keeping at least 10% of always-quote's fills (gross PnL is the wrong objective because never trading wins). Evaluation on the two test days: always quote, ML cancel, ML placebo (score shifted by one hour), and the earlier imbalance/flow rule, over three queue models and four latencies.
+
+### Results
+
+**The model is not better than one raw feature.** Direction AUC among windows where the mid moved (this conditions on a future outcome, so it is not a tradability number):
+
+| day | role | LightGBM | imbalance alone | microprice alone | signed flow 1 s |
+|---|---|---:|---:|---:|---:|
+| 03-26 | train (out-of-fold) | 0.7805 | 0.7751 | 0.7732 | 0.6048 |
+| 03-27 | train (out-of-fold) | 0.7738 | 0.7662 | 0.7625 | 0.6071 |
+| 03-28 | train (out-of-fold) | 0.7994 | 0.7959 | 0.7951 | 0.6091 |
+| 03-29 | test | 0.8318 | 0.8281 | 0.8268 | 0.6228 |
+| 03-30 | test | 0.8680 | 0.8663 | 0.8655 | 0.6362 |
+
+The gain over best-imbalance is 0.002 to 0.008 AUC. Among the 10% strongest scores on the test days the mid moved the way the score said in 62% and 55% of windows, the other way in 6% and 4%, and not at all in 32% and 41%.
+
+**Replay backtest, test days, latency 50 ms** (threshold `|s| > 0.317`, chosen on the train days' out-of-fold scores). Break-even fee = gross PnL per unit notional in bps; higher is better:
+
+| strategy | queue 0 optimistic | queue 1 pro-rata | queue 2 pessimistic | fills (queue 1) |
+|---|---:|---:|---:|---:|
+| always quote | −0.409 | −0.858 | −0.933 | 165,688 |
+| ML cancel | −0.294 | −0.838 | −0.939 | 103,986 |
+| ML placebo (score shifted 1 h) | −0.409 | −0.897 | −0.963 | 134,285 |
+| imbalance/flow rule | −0.047 | −0.796 | −0.989 | 14,524 |
+
+Gross PnL falls from −32.9k to −21.8k USDT (queue 1), but that is mostly 37% fewer fills. Per unit notional the ML cancel is within 0.02 bps of always-quote in queue models 1 and 2, and 0.06 (queue 1) and 0.02 (queue 2) bps better than its placebo. On the train days the edge is flat across the whole threshold grid (−0.959 to −0.976 bps), so the chosen threshold rests on differences of about 0.01 bps and should not be read as tuned.
+
+**But the score does rank the fills that actually happen.** Always-quote fills on the test days, split into five equal groups by how endangered the score says the filled side is (mean 1 s markout in bps of price, queue 1 / queue 2; the pattern is the same on both days, `reports/ml_fills_by_danger.csv`):
+
+| group (safest to most endangered) | 1 | 2 | 3 | 4 | 5 |
+|---|---:|---:|---:|---:|---:|
+| markout, queue 1 | −0.43 | −0.63 | −0.76 | −0.82 | −0.94 |
+| markout, queue 2 | −0.56 | −0.77 | −0.84 | −0.87 | −0.95 |
+
+What this says, and what it does not:
+
+1. **The signal separates toxic fills from less toxic ones, but no group is profitable.** Even the safest fifth of fills loses 0.4 to 0.6 bps in the next second. A fill happens when the price trades through the quote, so almost every fill is followed by a move against the maker; a ranking does not change that sign.
+2. **Cancelling by the score should help more than the backtest shows; the queue-priority experiment below explains most of that.**
+3. **The model adds almost nothing over imbalance.** A depth-5 book (not available here) or a different target (the size of the move, not its sign) might change that; this data cannot say.
+4. **Two test days, one asset, one week, no confidence intervals.** The fill-ranking pattern is consistent on both days; the 0.02 to 0.06 bps differences in the backtest table are well inside what two days can resolve.
+
+### Is the signal's value lost to queue priority? (`make ml-priority`)
+
+A cancelled quote is re-posted at the back of the queue. To measure what that costs, the engine has a **counterfactual** (`keep_priority=True`): instead of cancelling, the signal only *pauses* the side. A paused order refuses fills but keeps its place in the queue, which keeps advancing. No exchange offers this, so it is an upper bound on what any cancel rule could keep, not a strategy. Same threshold, same scores, test days, latency 50 ms, break-even fee in bps (higher is better), `reports/ml_priority_experiment.csv`:
+
+| | queue 1 pro-rata | queue 2 pessimistic |
+|---|---:|---:|
+| always quote | −0.858 | −0.933 |
+| ML cancel | −0.838 | −0.939 |
+| ML pause (keeps queue place) | −0.786 | −0.876 |
+| placebo cancel (score shifted 1 h) | −0.897 | −0.963 |
+| placebo pause | −0.852 | −0.928 |
+| imbalance/flow rule, cancel | −0.796 | −0.989 |
+| imbalance/flow rule, pause | −0.517 | −0.682 |
+
+- **Losing queue priority costs about 0.04 to 0.06 bps** for the ML rule (pause minus cancel: +0.052 and +0.063) and about 0.03 to 0.05 for the placebo. Cancelling on an uninformative score (it removes about 19% of the fills) is itself worse than never cancelling (placebo cancel vs. always quote: −0.039 and −0.030), and pausing at random is neutral (+0.006 and +0.005).
+- **The signal's own value is about 0.06 to 0.07 bps** and does not depend on how it is acted on: ML minus placebo is +0.059 (cancel) and +0.066 (pause) in queue 1, +0.024 and +0.052 in queue 2. With cancelling, the priority cost eats most of it, which is why the ML cancel is only 0.02 bps above always-quote. The fill ranking above predicted about +0.11 bps from dropping the two most endangered fifths; free priority gives +0.07, cancelling gives +0.02. So the "unexplained gap" is mostly priority, not latency (at latency 0 the pause gain is no larger: +0.054 vs. always quote in queue 1) and not noise.
+- **It does not change the sign.** Even with free priority every row is negative: about 0.8 to 0.9 bps of rebate is still needed. Queue model 0 ignores the queue, and there pause and cancel nearly coincide (−0.312 vs. −0.294), as they should.
+- **The old imbalance/flow rule is hit much harder** because it cancels almost always: free priority would move it from −0.80/−0.99 to −0.52/−0.68 bps (and from 14,524 to 40,612 fills in queue 1). This is not a fair comparison with the ML rule, since the two cancel very different shares of the time; I did not equalise the cancel rates.
+- **Not tested:** the staleness of the 100 ms score bin (up to 100 ms before use, on top of the latency), and queue-position uncertainty itself (the three models bracket it).
+
+**Run it** (about 1 minute for features, a few minutes for training on a 20-core CPU, no GPU):
+
+```bash
+pip install -e ".[ml,notebook]"        # lightgbm (+ jupyter for the notebook)
+python -m mmsim.cli ml-features        # features and labels, writes data/ml/features-*.npz
+python -m mmsim.cli ml-train           # walk-forward LightGBM, writes scores and reports/ml_train_*.csv
+python -m mmsim.cli ml-backtest        # replay with the signal, writes reports/ml_backtest_*.csv
+python -m mmsim.cli ml-priority        # counterfactual: pause instead of cancel (reads the saved scores)
+```
+
+or open `notebooks/ml_signal.ipynb`, which runs the same steps cell by cell.
+
+**Environment.** All projects in `quantitative_trading/` share one conda environment (`conda env create -f ../environment.yml`, then `conda activate quant`; see the README one level up), and the notebook uses its `quant` kernel. A different PyPI package is also called `mmsim` (a maze simulator); do not install this project into an environment that already has it.
+
 ## Layout
 
 ```
@@ -264,7 +350,11 @@ src/mmsim/
   microstudy.py  calibrated SimParams from JSON; sign check; adaptive study with relative grids
   backtest.py  L1 replay engine (numba): queue models 0/1/2, latency, inventory limit, signal cancel,
                post-hoc fees, fill markouts, placebo; build_events merges quotes and trades
-  cli.py       run | sweep | adaptive | regime | calibrate | binance | micro-study | backtest -> reports/
+  features.py  100 ms grid features and labels from events, direction AUC
+  mlsignal.py  3-class LightGBM, walk-forward scores, threshold choice, evaluation
+  mlpipeline.py ml-features / ml-train / ml-backtest and the notebook use this
+  cli.py       run | sweep | adaptive | regime | calibrate | binance | micro-study | backtest | ml-features | ml-train | ml-backtest -> reports/
+notebooks/     ml_signal.ipynb (features -> training -> backtest, cell by cell)
 docs/          architecture.png (+ make_architecture.py), one_page_summary.md
 tests/         formulas against hand-computed values, accounting parity, inventory limit,
                no-fill case, AS vs. symmetric inventory control; informed flow: markout
@@ -280,7 +370,11 @@ tests/         formulas against hand-computed values, accounting parity, invento
                look-ahead, informed strength recovered, hourly toxicity filters by distance, URL validation;
                microstudy: parameter loading, sign flip of the profit under measured toxicity;
                backtest: event ordering, queue and latency behaviour, inventory limit, signal cancel,
-               fee accounting, markouts without look-ahead, placebo (the `backtest` CLI command itself is untested)
+               fee accounting, markouts without look-ahead, placebo, score-driven cancel, the pause counterfactual
+               (the `backtest` CLI wiring itself, i.e. data loading and report writing, is untested);
+               features: values on a steady book, warm-up, no look-ahead in features, labels, AUC;
+               mlsignal: walk-forward never trains on the future or on the scored day, NaN handling, an oracle
+               score must beat always-quote and a shifted oracle must not, fill-level danger ranking
 ```
 
 ## What this model leaves out (on purpose, for now)
@@ -297,9 +391,10 @@ tests/         formulas against hand-computed values, accounting parity, invento
 ## Roadmap
 
 1. Several seeds and confidence intervals on both studies; a sweep over the informed horizon.
-2. ~~Informed flow~~, ~~markout-based widening~~ and ~~regime switching~~ done (see above). Open on this thread: a slowly drifting average toxicity (where the adaptive maker might beat a fixed widening), and a faster signal such as order-flow imbalance.
+2. ~~Informed flow~~, ~~markout-based widening~~ and ~~regime switching~~ done (see above). Open on this thread: a slowly drifting average toxicity (where the adaptive maker might beat a fixed widening). A faster signal (order-flow imbalance, then a LightGBM score) was tried in the replay backtest; see below.
 3. Queue position: partly done as bounds in the L1 backtest. A tighter estimate needs depth, not just top of book (Binance `bookDepth` is percent-depth snapshots; full L2 is not in the public files used here). An L2 replay would narrow the gap between the optimistic and pessimistic queue models (about a factor 2 in break-even fee).
-4. ~~Calibrate `A`, `k` and the informed move from trade and quote data~~ done for ETHUSDT (early 2024). Open: more symbols and periods; toxicity that depends on quote distance; a maker that cancels on a sweep or on order-flow imbalance (done in the backtest as a simple threshold rule; it cut volume, not loss per notional, so a better signal is still open).
+4. ~~Calibrate `A`, `k` and the informed move from trade and quote data~~ done for ETHUSDT (early 2024). Open: more symbols and periods; toxicity that depends on quote distance; a maker that cancels on a sweep or on order-flow imbalance (done in the backtest as a threshold rule and as a LightGBM score: both cut volume more than loss per notional, and a counterfactual shows that re-posting at the back of the queue costs about 0.05 bps).
 5. ETF quoting around an NAV/index signal, closer to the EIX use case.
 6. Rewrite the matching or quoting core in Rust or C++ and compare against the Python version.
 7. Backtest follow-ups: more days and symbols, a walk-forward over a rolling window rather than one 3/2 split, a test for the `backtest` CLI, and an L2 queue model.
+8. LightGBM follow-ups: a target that is the size of the move rather than its sign; more days and a rolling window with confidence intervals; depth features (needs L2 data); a cancel scheme that does not give up queue priority (needs depth, since the only such option here is a counterfactual); equalising the cancel rate when comparing the ML rule with the threshold rule.

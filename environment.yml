@@ -1,0 +1,14 @@
+# One conda environment for every project in this folder.
+#   conda env create -f environment.yml      (run from this folder)
+#   conda activate quant
+#   python -m ipykernel install --user --name quant --display-name "quant"
+# Update later with:  conda env update -f environment.yml --prune
+name: quant
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - pip:
+      - -e ./de_power_battery[dev]
+      - -e ./mm_simulator[dev,ml,notebook]
