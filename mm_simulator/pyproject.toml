@@ -7,10 +7,13 @@ dependencies = [
   "numpy>=1.26",
   "pandas>=2.2",
   "matplotlib>=3.8",
+  "numba>=0.60",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+ml = ["lightgbm>=4"]
+notebook = ["jupyter", "ipykernel"]
 
 [project.scripts]
 mmsim = "mmsim.cli:main"

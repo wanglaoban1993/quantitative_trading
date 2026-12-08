@@ -666,8 +666,35 @@ def main() -> None:
     k_.add_argument("--fees", type=float, nargs="+", default=[2.0, 0.0, -1.0],
                     help="illustrative maker fees in bps of notional; check your own tier")
     k_.add_argument("--placebo", type=int, default=3)
+    f_ = sub.add_parser("ml-features", help="features and labels per day (no model training)")
+    f_.add_argument("--days", nargs="+", default=None)
+    t_ = sub.add_parser("ml-train", help="walk-forward LightGBM training; saves scores per day")
+    t_.add_argument("--days", nargs="+", default=None)
+    t_.add_argument("--train", type=int, default=3, help="first N days are train days")
+    t_.add_argument("--stride", type=int, default=5, help="use every N-th 100 ms bin to train")
+    t_.add_argument("--trees", type=int, default=200)
+    mb_ = sub.add_parser("ml-backtest", help="replay backtest with the model's cancel signal")
+    mb_.add_argument("--days", nargs="+", default=None)
+    mb_.add_argument("--train", type=int, default=3)
+    mb_.add_argument("--tune-latency", type=float, default=50.0)
+    pr_ = sub.add_parser("ml-priority", help="counterfactual: pause instead of cancel (keeps queue place)")
+    pr_.add_argument("--days", nargs="+", default=None)
+    pr_.add_argument("--train", type=int, default=3)
     a = ap.parse_args()
-    if a.cmd == "backtest":
+    if a.cmd == "ml-priority":
+        from . import mlpipeline as mp
+        mp.priority(a.days or mp.DEFAULT_DAYS, a.train)
+    elif a.cmd in ("ml-features", "ml-train", "ml-backtest"):
+        from . import mlpipeline as mp
+        days = a.days or mp.DEFAULT_DAYS
+        if a.cmd == "ml-features":
+            mp.build_features(days)
+        elif a.cmd == "ml-train":
+            _, metrics, _ = mp.train(days, a.train, stride=a.stride, n_trees=a.trees)
+            print(metrics.round(4).to_string(index=False))
+        else:
+            mp.backtest(days, a.train, tune_latency=a.tune_latency)
+    elif a.cmd == "backtest":
         backtest_cmd(a.days, a.train, a.raw, a.processed, a.size, a.max_inv, a.latencies,
                      a.tune_latency, a.fees, a.placebo)
     elif a.cmd == "micro-study":

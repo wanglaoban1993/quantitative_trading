@@ -54,7 +54,7 @@ def build_events(q_t, q_bid, q_bq, q_ask, q_aq, t_t, t_px, t_qty, t_buy) -> dict
 
 @nb.njit(cache=True)
 def _replay(t_, kind_, a_, b_, c_, d_, size, max_inv, lat, qmodel, strat, imb_thr, flow_thr,
-            flow_tau, eq_every, day_start):
+            flow_tau, eq_every, day_start, sig, sig_ms, sig_thr, pause_mode):
     n = t_.shape[0]
     ntr = 0
     for i in range(n):
@@ -72,6 +72,7 @@ def _replay(t_, kind_, a_, b_, c_, d_, size, max_inv, lat, qmodel, strat, imb_th
     bid_px = 0.0; bid_q = 0.0; ask_px = 0.0; ask_q = 0.0
     act = np.zeros(2, np.bool_); px = np.zeros(2); qa = np.zeros(2); rem = np.zeros(2)
     pk = np.zeros(2, np.int64); pt = np.zeros(2); pp = np.zeros(2)
+    hold = np.zeros(2, np.bool_)  # pause_mode only: order stays in the queue but cannot fill
     v_bid = 0.0; v_ask = 0.0
     F = 0.0; F_t = t_[0]
     cash = 0.0; inv = 0.0; notional = 0.0; n_orders = 0
@@ -82,7 +83,11 @@ def _replay(t_, kind_, a_, b_, c_, d_, size, max_inv, lat, qmodel, strat, imb_th
             for s in range(2):
                 if pk[s] != 0 and pt[s] <= t:
                     if pk[s] == 1:
-                        act[s] = False
+                        act[s] = False; hold[s] = False
+                    elif pk[s] == 3:
+                        hold[s] = True
+                    elif pk[s] == 4:
+                        hold[s] = False
                     else:
                         act[s] = True; px[s] = pp[s]; rem[s] = size
                         if s == 0:
@@ -107,6 +112,8 @@ def _replay(t_, kind_, a_, b_, c_, d_, size, max_inv, lat, qmodel, strat, imb_th
                         qa[0] -= q
                     else:
                         fill = min(rem[0], q - qa[0]); qa[0] = 0.0
+                if hold[0]:
+                    fill = 0.0  # paused: the trade reaches the front of the queue but we decline
                 if fill > 0.0:
                     rem[0] -= fill; cash -= pb * fill; inv += fill; notional += pb * fill
                     f_t[nf] = t; f_side[nf] = 1.0; f_px[nf] = pb; f_qty[nf] = fill
@@ -124,6 +131,8 @@ def _replay(t_, kind_, a_, b_, c_, d_, size, max_inv, lat, qmodel, strat, imb_th
                         qa[1] -= q
                     else:
                         fill = min(rem[1], q - qa[1]); qa[1] = 0.0
+                if hold[1]:
+                    fill = 0.0
                 if fill > 0.0:
                     rem[1] -= fill; cash += pa * fill; inv -= fill; notional += pa * fill
                     f_t[nf] = t; f_side[nf] = -1.0; f_px[nf] = pa; f_qty[nf] = fill
@@ -167,13 +176,22 @@ def _replay(t_, kind_, a_, b_, c_, d_, size, max_inv, lat, qmodel, strat, imb_th
             imb = (bid_q - ask_q) / tot if tot > 0.0 else 0.0
             Fn = F * np.exp(-(t - F_t) / flow_tau)
             bid_tox = False; ask_tox = False
+            if strat == 2:  # external score on a time grid, known at the START of its bin
+                sb = int(np.floor((t - day_start) / sig_ms))
+                if sb >= 0 and sb < sig.shape[0]:
+                    sv = sig[sb]
+                    if sv == sv:  # NaN means no opinion
+                        if sv > sig_thr:
+                            ask_tox = True   # price expected up: the ask would be picked off
+                        elif sv < -sig_thr:
+                            bid_tox = True
             if strat == 1:
                 if imb < -imb_thr or Fn < -flow_thr:
                     bid_tox = True
                 if imb > imb_thr or Fn > flow_thr:
                     ask_tox = True
-            bid_ok = (inv < max_inv - 1e-9) and (not bid_tox)
-            ask_ok = (inv > -max_inv + 1e-9) and (not ask_tox)
+            bid_ok = (inv < max_inv - 1e-9) and (pause_mode == 1 or not bid_tox)
+            ask_ok = (inv > -max_inv + 1e-9) and (pause_mode == 1 or not ask_tox)
             for s in range(2):
                 if pk[s] == 0:
                     ok = bid_ok if s == 0 else ask_ok
@@ -183,6 +201,12 @@ def _replay(t_, kind_, a_, b_, c_, d_, size, max_inv, lat, qmodel, strat, imb_th
                             pk[s] = 1; pt[s] = t + lat; n_orders += 1
                         elif px[s] != tgt:
                             pk[s] = 2; pt[s] = t + lat; pp[s] = tgt; n_orders += 1
+                        elif pause_mode == 1:
+                            tox = bid_tox if s == 0 else ask_tox
+                            if tox and not hold[s]:
+                                pk[s] = 3; pt[s] = t + lat
+                            elif (not tox) and hold[s]:
+                                pk[s] = 4; pt[s] = t + lat
                     elif ok:
                         pk[s] = 2; pt[s] = t + lat; pp[s] = tgt; n_orders += 1
 
@@ -194,17 +218,33 @@ def _replay(t_, kind_, a_, b_, c_, d_, size, max_inv, lat, qmodel, strat, imb_th
 def run_replay(ev: dict, size: float = 1.0, max_inv: float = 5.0, latency_ms: float = 50.0,
                queue_model: int = 2, strategy: int = 0, imb_thr: float = 2.0,
                flow_thr: float = np.inf, flow_tau_ms: float = 2000.0,
-               equity_every_ms: float = 60_000.0, day_start_ms: float | None = None) -> dict:
+               equity_every_ms: float = 60_000.0, day_start_ms: float | None = None,
+               signal: np.ndarray | None = None, signal_grid_ms: float = 100.0,
+               signal_thr: float = 0.0, keep_priority: bool = False) -> dict:
     """Run one replay. strategy 0: always quote the touch; 1: also cancel the side that a
     signal says is about to be hit (order-book imbalance beyond imb_thr, or recent signed
-    taker flow beyond flow_thr within an exponential window flow_tau_ms)."""
+    taker flow beyond flow_thr within an exponential window flow_tau_ms); 2: cancel by an
+    external score. `signal[b]` is the score for the grid bin b that starts at
+    day_start_ms + b * signal_grid_ms; it must be computed from information BEFORE the bin
+    starts (the engine does not check that). Score > signal_thr cancels the ask (price
+    expected up), score < -signal_thr cancels the bid, NaN means no opinion.
+
+    keep_priority=True is a COUNTERFACTUAL, not something an exchange offers: instead of
+    cancelling, the signal only pauses the side (no fills allowed) and the order keeps its place
+    in the queue, which keeps advancing. It measures how much of a signal's value is lost to
+    re-posting at the back of the queue. Orders are still really cancelled for the inventory
+    limit and re-priced (back of the queue) when the touch moves."""
     if queue_model not in (0, 1, 2):
         raise ValueError("queue_model must be 0, 1 or 2")
+    if strategy == 2 and signal is None:
+        raise ValueError("strategy 2 needs a signal array")
+    sig = np.zeros(0) if signal is None else np.ascontiguousarray(signal, dtype=np.float64)
     t0 = float(ev["t"][0]) if day_start_ms is None else float(day_start_ms)
     (cash, inv, mid, notional, nf, n_orders, eq, ft, fs, fp, fq, fm) = _replay(
         ev["t"], ev["kind"], ev["a"], ev["b"], ev["c"], ev["d"], float(size), float(max_inv),
         float(latency_ms), int(queue_model), int(strategy), float(imb_thr), float(flow_thr),
-        float(flow_tau_ms), float(equity_every_ms), t0)
+        float(flow_tau_ms), float(equity_every_ms), t0, sig, float(signal_grid_ms),
+        float(signal_thr), 1 if keep_priority else 0)
     gross = cash + inv * mid
     return {"gross_pnl": gross, "final_inventory": inv, "final_mid": mid,
             "notional": notional, "n_fills": int(nf), "n_orders": int(n_orders),

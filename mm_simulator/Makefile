@@ -1,6 +1,6 @@
 PY := .venv/bin/python
 
-.PHONY: setup run sweep adaptive regime calibrate binance micro-study backtest test
+.PHONY: setup run sweep adaptive regime calibrate binance micro-study backtest ml-features ml-train ml-backtest ml-priority test
 setup:
 	python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 run:
@@ -19,5 +19,13 @@ micro-study:
 	$(PY) -m mmsim.cli micro-study
 backtest:
 	$(PY) -m mmsim.cli backtest
+ml-features:
+	$(PY) -m mmsim.cli ml-features
+ml-train:
+	$(PY) -m mmsim.cli ml-train
+ml-backtest:
+	$(PY) -m mmsim.cli ml-backtest
+ml-priority:
+	$(PY) -m mmsim.cli ml-priority
 test:
 	$(PY) -m pytest -q

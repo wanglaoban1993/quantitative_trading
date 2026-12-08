@@ -1,0 +1,20 @@
+{
+  "train_days": [
+    "2024-03-26",
+    "2024-03-27",
+    "2024-03-28"
+  ],
+  "test_days": [
+    "2024-03-29",
+    "2024-03-30"
+  ],
+  "threshold_abs_score": 0.31721848249435425,
+  "rule": {
+    "imb_thr": 0.3,
+    "flow_thr": 1.0
+  },
+  "tuned_at": {
+    "queue_model": 1,
+    "latency_ms": 50.0
+  }
+}

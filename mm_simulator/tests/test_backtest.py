@@ -181,3 +181,60 @@ def test_placebo_drops_trades_shifted_past_the_last_quote():
                      [T + 1000, T + 4500], [100.0, 100.0], [1.0, 1.0], [1, 1])
     p = placebo_events(e, mid, T, shift_ms=2000)
     assert (p["kind"] == 0).sum() == 1  # the trade at 4.5 s moved to 6.5 s > last quote
+
+
+def test_score_signal_cancels_the_side_the_score_points_at():
+    rows = [book(0), book(1), book(120), sell(150, 100.0, 5.0), book(160)]
+    kw = dict(queue_model=0, strategy=2, signal_thr=0.5, day_start_ms=T)
+
+    def sig(v):  # bin 0 (0-100 ms): no opinion; bin 1 (100-200 ms): v
+        return np.array([np.nan, v, np.nan, np.nan])
+
+    assert go(rows, queue_model=0, strategy=0)["n_fills"] == 1          # control: bid is hit
+    assert go(rows, signal=sig(-0.9), **kw)["n_fills"] == 0             # price expected down: bid pulled
+    assert go(rows, signal=sig(+0.9), **kw)["n_fills"] == 1             # price expected up: only ask pulled
+    assert go(rows, signal=sig(-0.3), **kw)["n_fills"] == 1             # below the threshold
+    assert go(rows, signal=np.full(4, np.nan), **kw)["n_fills"] == 1    # NaN: no opinion
+
+
+def test_score_signal_uses_the_bin_that_contains_the_event_time():
+    # the same -0.9 score, but in bin 2 (200-300 ms): the bid is still up at 150 ms and fills
+    rows = [book(0), book(1), book(120), sell(150, 100.0, 5.0), book(160)]
+    sig = np.array([np.nan, np.nan, -0.9, np.nan])
+    r = go(rows, queue_model=0, strategy=2, signal_thr=0.5, day_start_ms=T, signal=sig)
+    assert r["n_fills"] == 1
+
+
+def test_strategy_two_needs_a_signal():
+    with pytest.raises(ValueError):
+        go([book(0), book(10)], strategy=2)
+
+
+def test_keep_priority_pause_keeps_the_queue_place_that_a_cancel_would_lose():
+    # a 5-unit sell eats the queue ahead (qa -> 0). The score then flags the bid (bin 1) and
+    # clears (bin 2). A 0.2 sell afterwards fills a paused order (still at the front) but not
+    # a cancelled-and-reposted one (back of a 5-unit queue).
+    rows = [book(0), book(1), sell(50, 100.0, 5.0), book(60), book(110), book(220),
+            sell(250, 100.0, 0.2), book(260)]
+    sig = np.array([np.nan, -0.9, np.nan, np.nan])
+    kw = dict(queue_model=1, strategy=2, signal_thr=0.5, day_start_ms=T, signal=sig)
+    assert go(rows, queue_model=1, strategy=0)["n_fills"] == 1             # control: front of queue
+    assert go(rows, **kw)["n_fills"] == 0                                  # cancel loses the place
+    assert go(rows, keep_priority=True, **kw)["n_fills"] == 1              # pause keeps it
+
+
+def test_pause_blocks_fills_while_the_signal_is_on_and_the_trade_still_eats_the_queue():
+    rows = [book(0), book(1), book(110), sell(150, 100.0, 5.0), book(160), book(220),
+            sell(250, 100.0, 0.2), book(260)]
+    sig = np.array([np.nan, -0.9, np.nan, np.nan])      # on during the 5-unit sell, off later
+    r = go(rows, queue_model=1, strategy=2, signal_thr=0.5, day_start_ms=T, signal=sig,
+           keep_priority=True)
+    assert r["n_fills"] == 1 and r["fill_t"][0] == T + 250   # the 150 ms trade was declined,
+    # but it advanced the queue to the front, so the small trade after the pause fills
+
+
+def test_keep_priority_without_a_signal_changes_nothing():
+    rows = [book(0), book(1), sell(50, 100.0, 5.0), book(60), sell(70, 100.0, 1.0), book(80)]
+    a = go(rows, queue_model=1, strategy=0)
+    b = go(rows, queue_model=1, strategy=0, keep_priority=True)
+    assert a["gross_pnl"] == b["gross_pnl"] and a["n_fills"] == b["n_fills"]
